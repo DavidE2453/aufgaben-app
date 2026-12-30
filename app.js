@@ -34,7 +34,7 @@ function el(tag, props = {}, ...kids) {
     else if (k === 'checked' || k === 'disabled' || k === 'selected') n[k] = true;
     else n.setAttribute(k, v);
   }
-  n.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  n.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false));
   return n;
 }
 const $ = s => document.querySelector(s);
