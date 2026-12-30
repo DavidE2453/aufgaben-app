@@ -21,6 +21,8 @@ direkt von GitHub, mit einem Zugangsschlüssel, den jedes Gerät selbst speicher
 | Notiz | Kommentar |
 | Fällig am | Label `fällig:JJJJ-MM-TT` |
 | Für KI-Agent | Label `für KI` |
+| Reihenfolge der Unteraufgaben | Reihenfolge der Sub-Issues |
+| Reihenfolge der obersten Ebene | Label `pos:N` |
 
 ## Hinweise
 

@@ -8,7 +8,7 @@ const STATUS = [ // [Label in GitHub, Anzeige, Punktfarbe]
   ['ausgearbeitet', 'Ausgearbeitet', '#6a50c4'], ['prüfung', 'Prüfung', '#2f6fb8'],
   ['wartet', 'Wartet', '#9a5a27'], ['zurückgestellt', 'Zurückgestellt', '#7d8a91'],
 ];
-const DONE = 6, GROUP = 'gruppe', AI = 'für KI', DUE = 'fällig:';
+const DONE = 6, GROUP = 'gruppe', AI = 'für KI', DUE = 'fällig:', POS = 'pos:';
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('aufgaben.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -19,8 +19,8 @@ const store = {
 const S = {
   token: store.get('token', ''), me: store.get('me', ''), repos: store.get('repos', []),
   nodes: new Map(Object.entries(store.get('cache', {}))), stamp: store.get('stamp', 0),
-  open: new Set(), filter: 'alle', repo: '', q: '',
-  selected: null, comments: new Map(), loading: false, error: '', writes: 0, gen: 0,
+  open: new Set(), filter: store.get('filter', 'alle'), repo: store.get('repo', ''), q: '',
+  selected: null, last: store.get('last', ''), comments: new Map(), loading: false, error: '', writes: 0, gen: 0,
 };
 
 /* ---------- Hilfen ---------- */
@@ -94,7 +94,15 @@ function toNode(i, repo) {
 const statusOf = n => n.state === 'closed' ? DONE : STATUS.findIndex(s => n.labels.includes(s[0]));
 const dueOf = n => (n.labels.find(l => l.startsWith(DUE)) || '').slice(DUE.length).trim();
 const isGroup = n => n.labels.includes(GROUP);
-const children = key => [...S.nodes.values()].filter(n => n.parent === key && n.state === 'open').sort((a, b) => a.number - b.number);
+// Reihenfolge: Unteraufgaben wie in GitHub (order), oberste Ebene über das Label pos:N
+const posOf = n => Number((n.labels.find(l => l.startsWith(POS)) || '').slice(POS.length)) || 1e9;
+const byOrder = (a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || a.number - b.number;
+const byPos = (a, b) => posOf(a) - posOf(b) || a.number - b.number;
+const children = key => [...S.nodes.values()].filter(n => n.parent === key && n.state === 'open').sort(byOrder);
+const hasParent = n => S.nodes.get(n.parent)?.state === 'open';
+const isBig = n => children(n.key).length > 0 || isGroup(n);
+const siblings = n => hasParent(n) ? children(n.parent)
+  : [...S.nodes.values()].filter(x => x.repo === n.repo && x.state === 'open' && !hasParent(x) && isBig(x) === isBig(n)).sort(byPos);
 const below = (n, seen = new Set()) => children(n.key).flatMap(c => seen.has(c.key) ? [] : (seen.add(c.key), [c, ...below(c, seen)]));
 
 function persist() {
@@ -109,8 +117,15 @@ async function refresh() {
   try {
     const lists = await Promise.all(S.repos.map(async r =>
       (await pages(`/repos/${r}/issues?state=open`)).filter(i => !i.pull_request).map(i => toNode(i, r))));
+    const found = new Map(lists.flat().map(n => [n.key, n]));
+    const parents = [...new Set(lists.flat().map(n => n.parent))].filter(k => found.has(k));
+    await Promise.all(parents.map(async k => { // nur diese Liste kennt die Reihenfolge
+      try {
+        (await pages(k + '/sub_issues')).forEach((c, i) => { const n = found.get(c.url); if (n) n.order = i; });
+      } catch { /* dann nach Nummer sortiert */ }
+    }));
     if (gen === S.gen) { // nichts überschreiben, was inzwischen geändert wurde
-      S.nodes = new Map(lists.flat().map(n => [n.key, n]));
+      S.nodes = found;
       S.stamp = Date.now(); S.error = ''; persist();
     }
   } catch (e) { S.error = e.message; }
@@ -142,6 +157,7 @@ async function patch(n, change) {
   const i = await api(n.key, 'PATCH', change);
   const next = toNode(i, n.repo);
   if (!i.parent_issue_url) next.parent = n.parent;
+  next.order = n.order;
   S.nodes.set(next.key, next);
   return next;
 }
@@ -194,6 +210,66 @@ function move(n, parent) {
   });
 }
 
+// n vor oder hinter target (gleiche Ebene) einsortieren
+async function reorder(n, target, after) {
+  const list = siblings(n).filter(x => x.key !== n.key);
+  const at = list.findIndex(x => x.key === target.key);
+  if (at < 0) return;
+  list.splice(at + (after ? 1 : 0), 0, n);
+  if (list.every((x, i) => x.key === siblings(n)[i].key)) return;
+  const ok = await write(async () => {
+    if (hasParent(n)) {
+      const i = list.indexOf(n);
+      await api(n.parent + '/sub_issues/priority', 'PATCH', i > 0
+        ? { sub_issue_id: n.id, after_id: list[i - 1].id } : { sub_issue_id: n.id, before_id: list[1].id });
+      list.forEach((x, k) => { x.order = k; });
+    } else {
+      for (const [i, x] of list.entries())
+        if (posOf(x) !== i + 1) await changeLabels(x, labels => [...labels.filter(l => !l.startsWith(POS)), POS + (i + 1)]);
+    }
+    toast('Reihenfolge gespeichert.');
+  });
+  if (!ok) refresh();
+}
+function step(n, dir) {
+  const list = siblings(n), other = list[list.findIndex(x => x.key === n.key) + dir];
+  if (other) reorder(n, other, dir > 0);
+}
+
+// Ziehen mit der Maus: nur in der vollständigen Liste am Rechner
+let dragKey = null;
+const sortable = () => wide() && S.filter === 'alle' && !S.q.trim();
+function dropSpot(e, key) { // Zeile unter der Maus -> Ziel auf der Ebene des gezogenen Eintrags
+  const moved = S.nodes.get(dragKey);
+  if (!moved) return null;
+  const peers = new Set(siblings(moved).map(x => x.key));
+  let x = S.nodes.get(key), inside = false;
+  while (x && !peers.has(x.key)) { x = hasParent(x) ? S.nodes.get(x.parent) : null; inside = true; }
+  if (!x || x.key === moved.key) return null;
+  const box = e.currentTarget.getBoundingClientRect();
+  return { moved, target: x, after: inside || e.clientY > box.top + box.height / 2 };
+}
+const clearMarks = () => document.querySelectorAll('.before,.after').forEach(r => r.classList.remove('before', 'after'));
+function dragging(row, n) {
+  row.dataset.key = n.key;
+  row.draggable = true;
+  row.addEventListener('dragstart', e => { dragKey = n.key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '#' + n.number); });
+  row.addEventListener('dragover', e => {
+    const spot = dropSpot(e, n.key);
+    clearMarks();
+    if (!spot) return;
+    e.preventDefault();
+    [...document.querySelectorAll('.line[data-key]')].find(r => r.dataset.key === spot.target.key)?.classList.add(spot.after ? 'after' : 'before');
+  });
+  row.addEventListener('drop', e => {
+    e.preventDefault();
+    const spot = dropSpot(e, n.key);
+    dragKey = null; clearMarks();
+    if (spot) reorder(spot.moved, spot.target, spot.after);
+  });
+  row.addEventListener('dragend', () => { dragKey = null; clearMarks(); render(); });
+}
+
 /* ---------- Ebenen (Zurück-Taste schließt) ---------- */
 let sheetClose = null, skipPop = 0; // skipPop: selbst ausgelöstes Zurück ignorieren
 function sheet(title, sub, ...content) {
@@ -221,7 +297,7 @@ function openDetail(key) {
   closeSheet(true);
   if (history.state?.layer === 'sheet') history.replaceState({ layer: 'detail' }, '');
   else if (!S.selected) history.pushState({ layer: 'detail' }, '');
-  S.selected = key; render(); loadComments(key);
+  S.selected = key; S.last = key; render(); loadComments(key);
 }
 async function loadComments(key) {
   const n = S.nodes.get(key);
@@ -298,7 +374,7 @@ function editSheet(n) {
   const title = el('input', { value: n.title, maxlength: 250 });
   const body = el('textarea', { value: n.body, rows: 10 });
   const due = el('input', { type: 'date', value: dueOf(n) });
-  const others = n.labels.filter(l => l !== GROUP && l !== AI && !l.startsWith(DUE) && !STATUS.some(s => s[0] === l));
+  const others = n.labels.filter(l => l !== GROUP && l !== AI && !l.startsWith(DUE) && !l.startsWith(POS) && !STATUS.some(s => s[0] === l));
   const tags = el('input', { value: others.join(', ') });
   const ai = el('input', { type: 'checkbox', checked: n.labels.includes(AI) });
   const mine = el('input', { type: 'checkbox', checked: n.assignees.includes(S.me) });
@@ -313,7 +389,7 @@ function editSheet(n) {
         if (fresh.body !== n.body) throw new Error('Die Beschreibung wurde inzwischen woanders geändert. Bitte neu öffnen.');
         change.body = body.value;
       }
-      const keep = fresh.labels.filter(l => l === GROUP || STATUS.some(s => s[0] === l));
+      const keep = fresh.labels.filter(l => l === GROUP || l.startsWith(POS) || STATUS.some(s => s[0] === l));
       const extra = tags.value.split(',').map(t => t.trim()).filter(Boolean);
       change.labels = [...new Set([...keep, ...extra, ...(ai.checked ? [AI] : []), ...(due.value ? [DUE + due.value] : [])])];
       if (mine.checked !== fresh.assignees.includes(S.me))
@@ -344,7 +420,7 @@ function tagLine(n) {
 }
 
 function line(n, depth, kids, expanded, extra) {
-  const row = el('div', { class: 'line' + (kids || isGroup(n) ? ' parent' : '') + (S.selected === n.key ? ' sel' : '') },
+  const row = el('div', { class: 'line' + (kids || isGroup(n) ? ' parent' : '') + ((S.selected || S.last) === n.key ? ' sel' : '') },
     kids ? el('button', { class: 'twisty', 'aria-expanded': String(expanded), 'aria-label': (expanded ? 'Zuklappen' : 'Aufklappen') + ` #${n.number}`, onclick: () => toggle(n.key) }, expanded ? '▾' : '▸')
       : el('span', { class: 'twisty' }),
     el('span', { class: 'num' }, '#' + n.number),
@@ -352,6 +428,7 @@ function line(n, depth, kids, expanded, extra) {
     kids && !expanded ? el('span', { class: 'muted' }, String(kids)) : null,
     statusButton(n));
   row.style.paddingLeft = 6 + depth * 18 + 'px';
+  if (sortable() && n.state === 'open' && !extra && S.nodes.has(n.key)) dragging(row, n);
   return row;
 }
 
@@ -397,7 +474,7 @@ function listView() {
   const out = [];
   for (const repo of S.repos.filter(r => !S.repo || r === S.repo)) {
     const roots = pool.filter(n => n.repo === repo && visible(n) && S.nodes.get(n.parent)?.state !== 'open')
-      .sort((a, b) => (children(b.key).length ? 1 : 0) - (children(a.key).length ? 1 : 0) || a.number - b.number);
+      .sort((a, b) => isBig(b) - isBig(a) || byPos(a, b));
     if (!roots.length) continue;
     out.push(el('div', { class: 'repo muted' }, shortRepo(repo)));
     const loose = [];
@@ -445,6 +522,9 @@ function detailView(n) {
       el('button', { class: 'grow', onclick: () => editSheet(n) }, 'Bearbeiten'),
       el('button', { class: 'grow', onclick: () => moveSheet(n) }, 'Verschieben'),
       el('button', { class: 'grow', onclick: () => newSheet(n.key) }, '+ Unteraufgabe')),
+    n.state === 'open' && siblings(n).length > 1 ? el('div', { class: 'row' },
+      el('button', { class: 'grow', onclick: () => step(n, -1) }, '↑ Nach oben'),
+      el('button', { class: 'grow', onclick: () => step(n, 1) }, '↓ Nach unten')) : null,
     el('a', { href: n.html, target: '_blank', rel: 'noopener noreferrer' }, 'In GitHub öffnen')));
 }
 
@@ -554,7 +634,32 @@ function settingsSheet() {
     } }, 'Abmelden'));
 }
 
+function remember() {
+  store.set('filter', S.filter); store.set('repo', S.repo);
+  store.set('sel', S.selected); store.set('last', S.last);
+}
+let scrollTimer;
+addEventListener('scroll', e => { // Position der Liste merken
+  if (e.target !== document && !e.target.classList?.contains('main')) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => store.set('scroll', wide() ? $('.main')?.scrollTop || 0 : scrollY), 200);
+}, true);
+function resume() { // dort weitermachen, wo zuletzt aufgehört wurde
+  if (!S.token || !S.me) return;
+  if (S.repo && !S.repos.includes(S.repo)) S.repo = '';
+  const sel = store.get('sel', null), y = store.get('scroll', 0);
+  for (let x = S.nodes.get(S.last), i = 0; x && i < 20; x = S.nodes.get(x.parent), i++) if (x.parent) S.open.add(x.parent);
+  if (S.nodes.has(sel)) {
+    if (history.state?.layer !== 'detail') history.pushState({ layer: 'detail' }, '');
+    S.selected = sel; loadComments(sel);
+  }
+  render();
+  if (wide()) { if ($('.main')) $('.main').scrollTop = y; } else scrollTo(0, y);
+  if (S.filter === '6') loadDone();
+}
+
 function render() {
+  if (dragKey) return; // während des Ziehens nichts neu zeichnen
   const side = $('.main')?.scrollTop, y = scrollY, focused = document.activeElement?.id === 'q';
   const det = $('.detail')?.scrollTop;
   $('#app').replaceChildren(S.token && S.me ? mainView() : loginView());
@@ -562,6 +667,7 @@ function render() {
   if (det !== undefined && $('.detail')) $('.detail').scrollTop = det;
   scrollTo(0, y);
   if (focused) $('#q')?.focus();
+  if (S.token && S.me) remember();
 }
 
 addEventListener('online', refresh);
@@ -569,5 +675,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && Da
 setInterval(() => { if (!document.hidden && !sheetClose && !S.selected && document.activeElement?.tagName !== 'INPUT') refresh(); }, 120000);
 matchMedia('(min-width:900px)').addEventListener('change', render);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-render();
+resume();
+if (!S.token || !S.me) render();
 refresh();
