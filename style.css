@@ -70,11 +70,15 @@ h2{margin:0;font-size:20px;line-height:1.3;overflow-wrap:anywhere}
 }
 .wrap button{white-space:nowrap}
 .line[draggable=true]{cursor:grab}
-.line.before{box-shadow:inset 0 3px 0 #0b6e75}
-.line.after{box-shadow:inset 0 -3px 0 #0b6e75}
 .title{cursor:pointer}
 .line[draggable=true],.line[draggable=true] .title{cursor:grab;user-select:none}
 @media (pointer:coarse){
   .num.grip{touch-action:none;user-select:none;-webkit-user-select:none;align-self:stretch;display:flex;align-items:center;justify-content:center;background:#eef1f3;border-radius:8px;margin:4px 0}
 }
-.line.moving{background:#e3f0f1;opacity:.7}
+/* Sortieren: Rahmen um das Gezogene, Balken an der Ablagestelle */
+.line,.card{position:relative}
+.moving{outline:3px solid #0b6e75;outline-offset:-3px;background:#e3f0f1}
+.card.moving{outline-offset:0}
+.before::before,.after::after{content:'';position:absolute;left:0;right:0;height:6px;background:#e8590c;z-index:2;pointer-events:none}
+.before::before{top:0}
+.after::after{bottom:0}

@@ -250,26 +250,32 @@ function dropSpot(e, key) { // Zeile unter der Maus -> Ziel auf der Ebene des ge
   return { moved, target: x, after: inside || e.clientY > box.top + box.height / 2 };
 }
 const clearMarks = () => document.querySelectorAll('.before,.after').forEach(r => r.classList.remove('before', 'after'));
+// Markiert wird bei einer Gruppe die ganze Karte, sonst die Zeile
+const boxOf = row => row && (row.parentElement.dataset.group === row.dataset.key ? row.parentElement : row);
+const rowOf = key => [...document.querySelectorAll('.line[data-key]')].find(r => r.dataset.key === key);
+const frame = key => boxOf(rowOf(key))?.classList.add('moving');
+const unframe = () => document.querySelectorAll('.moving').forEach(x => x.classList.remove('moving'));
+const markSpot = spot => boxOf(rowOf(spot.target.key))?.classList.add(spot.after ? 'after' : 'before');
 function dragging(row, n) {
   row.dataset.key = n.key;
   touchGrip(row, n);
   if (!wide()) return;
   row.draggable = true;
-  row.addEventListener('dragstart', e => { dragKey = n.key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '#' + n.number); });
+  row.addEventListener('dragstart', e => { dragKey = n.key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '#' + n.number); frame(n.key); });
   row.addEventListener('dragover', e => {
     const spot = dropSpot(e, n.key);
     clearMarks();
     if (!spot) return;
     e.preventDefault();
-    [...document.querySelectorAll('.line[data-key]')].find(r => r.dataset.key === spot.target.key)?.classList.add(spot.after ? 'after' : 'before');
+    markSpot(spot);
   });
   row.addEventListener('drop', e => {
     e.preventDefault();
     const spot = dropSpot(e, n.key);
-    dragKey = null; clearMarks();
+    dragKey = null; clearMarks(); unframe();
     if (spot) reorder(spot.moved, spot.target, spot.after);
   });
-  row.addEventListener('dragend', () => { dragKey = null; clearMarks(); render(); });
+  row.addEventListener('dragend', () => { dragKey = null; clearMarks(); unframe(); render(); });
 }
 
 // Mit dem Finger: Zeile an der Nummer greifen (nur dort scrollt die Seite nicht mit)
@@ -280,13 +286,13 @@ function touchGrip(row, n) {
   const end = drop => {
     if (dragKey !== n.key) return;
     const s = spot;
-    dragKey = null; spot = null; clearMarks(); row.classList.remove('moving');
+    dragKey = null; spot = null; clearMarks(); unframe();
     if (drop && s) reorder(s.moved, s.target, s.after); else render();
   };
   grip.addEventListener('pointerdown', e => {
     if (e.pointerType === 'mouse') return;
     e.preventDefault(); grip.setPointerCapture(e.pointerId);
-    dragKey = n.key; spot = null; row.classList.add('moving');
+    dragKey = n.key; spot = null; frame(n.key);
   });
   grip.addEventListener('pointermove', e => {
     if (dragKey !== n.key) return;
@@ -294,7 +300,7 @@ function touchGrip(row, n) {
     const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.line[data-key]');
     spot = over ? dropSpot({ currentTarget: over, clientY: e.clientY }, over.dataset.key) : null;
     clearMarks();
-    if (spot) [...document.querySelectorAll('.line[data-key]')].find(r => r.dataset.key === spot.target.key)?.classList.add(spot.after ? 'after' : 'before');
+    if (spot) markSpot(spot);
   });
   grip.addEventListener('pointerup', () => end(true));
   grip.addEventListener('pointercancel', () => end(false));
@@ -510,7 +516,7 @@ function listView() {
     out.push(el('div', { class: 'repo muted' }, shortRepo(repo)));
     const loose = [];
     for (const n of roots) {
-      if (children(n.key).length || isGroup(n)) out.push(el('div', { class: 'card' }, rows(n, 0, new Set())));
+      if (children(n.key).length || isGroup(n)) out.push(el('div', { class: 'card', 'data-group': n.key }, rows(n, 0, new Set())));
       else loose.push(line(n, 0, 0, false));
     }
     if (loose.length) out.push(el('div', { class: 'card' }, loose));
