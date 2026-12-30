@@ -236,9 +236,9 @@ function step(n, dir) {
   if (other) reorder(n, other, dir > 0);
 }
 
-// Ziehen mit der Maus: nur in der vollständigen Liste am Rechner
+// Ziehen mit der Maus: am Rechner, auch mit Statusfilter, nicht in flachen Listen oder bei Suche
 let dragKey = null;
-const sortable = () => wide() && S.filter === 'alle' && !S.q.trim();
+const sortable = () => wide() && !['neu', 'fällig', '6'].includes(S.filter) && !S.q.trim();
 function dropSpot(e, key) { // Zeile unter der Maus -> Ziel auf der Ebene des gezogenen Eintrags
   const moved = S.nodes.get(dragKey);
   if (!moved) return null;
@@ -424,7 +424,8 @@ function line(n, depth, kids, expanded, extra) {
     kids ? el('button', { class: 'twisty', 'aria-expanded': String(expanded), 'aria-label': (expanded ? 'Zuklappen' : 'Aufklappen') + ` #${n.number}`, onclick: () => toggle(n.key) }, expanded ? '▾' : '▸')
       : el('span', { class: 'twisty' }),
     el('span', { class: 'num' }, '#' + n.number),
-    el('button', { class: 'title', onclick: () => openDetail(n.key) }, n.title, extra && el('span', { class: 'tags' }, extra), tagLine(n)),
+    el('div', { class: 'title', role: 'button', tabindex: 0, onclick: () => openDetail(n.key),
+      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(n.key); } } }, n.title, extra && el('span', { class: 'tags' }, extra), tagLine(n)),
     kids && !expanded ? el('span', { class: 'muted' }, String(kids)) : null,
     statusButton(n));
   row.style.paddingLeft = 6 + depth * 18 + 'px';
