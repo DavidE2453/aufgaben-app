@@ -455,7 +455,7 @@ function mainView() {
   const open = [...S.nodes.values()].filter(n => n.state === 'open' && !isGroup(n)).length;
   const stamp = S.loading ? 'lädt …' : S.stamp ? 'Stand ' + new Date(S.stamp).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
   const search = el('input', { id: 'q', type: 'search', placeholder: 'Suchen oder #Nummer', 'aria-label': 'Suchen', value: S.q });
-  search.addEventListener('input', () => { S.q = search.value; S.open.clear(); if (S.q.trim()) expandAll(); // Treffer zeigen $('#list').replaceChildren(...[listView()].flat()); });
+  search.addEventListener('input', () => { S.q = search.value; S.open.clear(); if (S.q.trim()) expandAll(); $('#list').replaceChildren(...[listView()].flat()); });
   const n = S.nodes.get(S.selected);
   const filterBar = el('div', { class: 'filters' }, FILTERS.map(([v, t]) => el('button', { class: S.filter === v ? 'on' : '', onclick: () => setFilter(v) }, t)));
   const repoBar = el('div', { class: 'filters' }, [['', 'Alle Repos'], ...S.repos.map(r => [r, shortRepo(r)])].map(([v, t]) =>
