@@ -473,9 +473,41 @@ function mainView() {
     el('div', { id: 'list' }, listView()));
   const pane = n ? (wide() ? el('div', { class: 'pane' }, detailView(n)) : detailView(n))
     : wide() ? el('div', { class: 'pane muted' }, 'Aufgabe antippen, um Beschreibung und Notizen zu sehen.') : null;
-  return el('div', { class: 'shell' }, head, main, pane,
+  return el('div', { class: 'shell' + (wide() ? ' three' : '') }, head, wide() && splitter('l'), main, wide() && splitter('r'), pane,
     el('button', { class: 'primary fab', 'aria-label': 'Neue Aufgabe', onclick: () => newSheet() }, '+'));
 }
+
+/* ---------- Spaltenbreiten am Rechner ---------- */
+const COLS = { l: { def: 240, min: 180, max: 420 }, r: { def: 420, min: 300, max: 1100 } };
+const widths = { l: store.get('wl', COLS.l.def), r: store.get('wr', COLS.r.def) };
+function applyWidths() { // die mittlere Spalte behält mindestens 320px
+  const c = COLS, l = Math.max(c.l.min, Math.min(widths.l, c.l.max, innerWidth - 320 - c.r.min - 12));
+  const r = Math.max(c.r.min, Math.min(widths.r, c.r.max, innerWidth - 320 - l - 12));
+  document.documentElement.style.setProperty('--l', l + 'px');
+  document.documentElement.style.setProperty('--r', r + 'px');
+  return { l, r };
+}
+function setWidth(side, px) {
+  widths[side] = Math.max(COLS[side].min, Math.min(COLS[side].max, Math.round(px)));
+  widths[side] = applyWidths()[side];
+  store.set('w' + side, widths[side]);
+}
+function splitter(side) {
+  const bar = el('div', { class: 'split', role: 'separator', tabindex: 0, 'aria-orientation': 'vertical',
+    'aria-label': side === 'l' ? 'Breite der linken Spalte' : 'Breite der rechten Spalte', title: 'Ziehen zum Verbreitern, Doppelklick setzt zurück' });
+  bar.addEventListener('pointerdown', e => { e.preventDefault(); bar.setPointerCapture(e.pointerId); });
+  bar.addEventListener('pointermove', e => {
+    if (bar.hasPointerCapture(e.pointerId)) setWidth(side, side === 'l' ? e.clientX : innerWidth - e.clientX);
+  });
+  bar.addEventListener('dblclick', () => setWidth(side, COLS[side].def));
+  bar.addEventListener('keydown', e => {
+    const step = { ArrowLeft: -20, ArrowRight: 20 }[e.key];
+    if (step) { e.preventDefault(); setWidth(side, applyWidths()[side] + (side === 'l' ? step : -step)); }
+  });
+  return bar;
+}
+addEventListener('resize', applyWidths);
+applyWidths();
 
 /* ---------- Anmeldung und Einstellungen ---------- */
 function loginView() {

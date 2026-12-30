@@ -52,16 +52,20 @@ h2{margin:0;font-size:20px;line-height:1.3;overflow-wrap:anywhere}
 #toast button{background:none;border:0;color:#8fe0e6;font-weight:600}
 
 @media (min-width:900px){
-  .shell{max-width:none;margin:0;padding:0;display:grid;grid-template-columns:240px minmax(0,1fr) 380px;height:100vh}
+  .shell{max-width:none;margin:0;padding:0}
+  .shell.three{display:grid;grid-template-columns:var(--l,240px) 6px minmax(0,1fr) 6px var(--r,420px);height:100vh}
+  .split{cursor:col-resize;touch-action:none;background:#dde3e6}
+  .split:hover,.split:active,.split:focus-visible{background:#0b6e75;outline:0}
   .side,.main,.pane{overflow-y:auto;padding:20px}
   .side,.pane{background:#fff}
   .side .filters{flex-direction:column;overflow:visible}
   .side .filters button{border:0;text-align:left;border-radius:10px}
   .side .filters button.on{background:#e3f0f1;color:#17242b;font-weight:600}
   .main .card{border:1px solid #edf0f2}
-  .fab{right:404px}
+  .three .fab{right:calc(var(--r,420px) + 30px)}
   .shade{align-items:center}
   .sheet{border-radius:20px}
-  .detail{position:static;background:none;padding:0}
+  .detail{position:static;background:none;padding:0;overflow:visible}
+  .detail-inner{max-width:none}
 }
 .wrap button{white-space:nowrap}
