@@ -19,7 +19,7 @@ const store = {
 const S = {
   token: store.get('token', ''), me: store.get('me', ''), repos: store.get('repos', []),
   nodes: new Map(Object.entries(store.get('cache', {}))), stamp: store.get('stamp', 0),
-  open: new Set(store.get('open', [])), filter: 'alle', repo: '', q: '',
+  open: new Set(), filter: 'alle', repo: '', q: '',
   selected: null, comments: new Map(), loading: false, error: '', writes: 0, gen: 0,
 };
 
@@ -357,7 +357,7 @@ function line(n, depth, kids, expanded, extra) {
 
 function toggle(key) {
   S.open.has(key) ? S.open.delete(key) : S.open.add(key);
-  store.set('open', [...S.open]); render();
+  render();
 }
 
 const FILTERS = [['alle', 'Alle'], ['1', 'In Arbeit'], ['3', 'Prüfung'], ['4', 'Wartet'], ['0', 'Offen'], ['2', 'Ausgearbeitet'],
@@ -391,7 +391,7 @@ function listView() {
     if (seen.has(n.key)) return [];
     seen.add(n.key);
     const kids = children(n.key).filter(visible);
-    const expanded = narrowed ? kids.length > 0 : S.open.has(n.key);
+    const expanded = kids.length > 0 && S.open.has(n.key);
     return [line(n, depth, kids.length, expanded), ...(expanded ? kids.flatMap(k => rows(k, depth + 1, seen)) : [])];
   };
   const out = [];
@@ -448,17 +448,18 @@ function detailView(n) {
     el('a', { href: n.html, target: '_blank', rel: 'noopener noreferrer' }, 'In GitHub öffnen')));
 }
 
-function setFilter(f) { S.filter = f; render(); if (f === '6') loadDone(); }
+const expandAll = () => S.nodes.forEach(x => children(x.key).length && S.open.add(x.key));
+function setFilter(f) { S.filter = f; S.open.clear(); render(); if (f === '6') loadDone(); }
 
 function mainView() {
   const open = [...S.nodes.values()].filter(n => n.state === 'open' && !isGroup(n)).length;
   const stamp = S.loading ? 'lädt …' : S.stamp ? 'Stand ' + new Date(S.stamp).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
   const search = el('input', { id: 'q', type: 'search', placeholder: 'Suchen oder #Nummer', 'aria-label': 'Suchen', value: S.q });
-  search.addEventListener('input', () => { S.q = search.value; $('#list').replaceChildren(...[listView()].flat()); });
+  search.addEventListener('input', () => { S.q = search.value; S.open.clear(); if (S.q.trim()) expandAll(); // Treffer zeigen $('#list').replaceChildren(...[listView()].flat()); });
   const n = S.nodes.get(S.selected);
   const filterBar = el('div', { class: 'filters' }, FILTERS.map(([v, t]) => el('button', { class: S.filter === v ? 'on' : '', onclick: () => setFilter(v) }, t)));
   const repoBar = el('div', { class: 'filters' }, [['', 'Alle Repos'], ...S.repos.map(r => [r, shortRepo(r)])].map(([v, t]) =>
-    el('button', { class: S.repo === v ? 'on' : '', onclick: () => { S.repo = v; render(); } }, t)));
+    el('button', { class: S.repo === v ? 'on' : '', onclick: () => { S.repo = v; S.open.clear(); render(); } }, t)));
   const head = el('div', { class: 'side' },
     el('div', { class: 'row' }, el('h1', { class: 'grow' }, 'Aufgaben'),
       el('button', { class: 'plain', 'aria-label': 'Einstellungen', onclick: settingsSheet }, '⚙')),
@@ -467,8 +468,8 @@ function mainView() {
     search,
     S.error && el('p', { class: 'box' }, S.error + (S.nodes.size ? ' Angezeigt wird der letzte Stand.' : '')),
     el('div', { class: 'row' },
-      el('button', { class: 'plain muted', onclick: () => { S.nodes.forEach(x => children(x.key).length && S.open.add(x.key)); store.set('open', [...S.open]); render(); } }, 'Alle aufklappen'),
-      el('button', { class: 'plain muted', onclick: () => { S.open.clear(); store.set('open', []); render(); } }, 'Alle zuklappen')),
+      el('button', { class: 'plain muted', onclick: () => { S.nodes.forEach(x => children(x.key).length && S.open.add(x.key)); render(); } }, 'Alle aufklappen'),
+      el('button', { class: 'plain muted', onclick: () => { S.open.clear(); render(); } }, 'Alle zuklappen')),
     el('div', { id: 'list' }, listView()));
   const pane = n ? (wide() ? el('div', { class: 'pane' }, detailView(n)) : detailView(n))
     : wide() ? el('div', { class: 'pane muted' }, 'Aufgabe antippen, um Beschreibung und Notizen zu sehen.') : null;
