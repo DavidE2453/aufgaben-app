@@ -238,7 +238,7 @@ function step(n, dir) {
 
 // Ziehen mit der Maus: am Rechner, auch mit Statusfilter, nicht in flachen Listen oder bei Suche
 let dragKey = null;
-const sortable = () => wide() && !['neu', 'fällig', '6'].includes(S.filter) && !S.q.trim();
+const sortable = () => !['neu', 'fällig', '6'].includes(S.filter) && !S.q.trim();
 function dropSpot(e, key) { // Zeile unter der Maus -> Ziel auf der Ebene des gezogenen Eintrags
   const moved = S.nodes.get(dragKey);
   if (!moved) return null;
@@ -252,6 +252,8 @@ function dropSpot(e, key) { // Zeile unter der Maus -> Ziel auf der Ebene des ge
 const clearMarks = () => document.querySelectorAll('.before,.after').forEach(r => r.classList.remove('before', 'after'));
 function dragging(row, n) {
   row.dataset.key = n.key;
+  touchGrip(row, n);
+  if (!wide()) return;
   row.draggable = true;
   row.addEventListener('dragstart', e => { dragKey = n.key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', '#' + n.number); });
   row.addEventListener('dragover', e => {
@@ -268,6 +270,34 @@ function dragging(row, n) {
     if (spot) reorder(spot.moved, spot.target, spot.after);
   });
   row.addEventListener('dragend', () => { dragKey = null; clearMarks(); render(); });
+}
+
+// Mit dem Finger: Zeile an der Nummer greifen (nur dort scrollt die Seite nicht mit)
+function touchGrip(row, n) {
+  const grip = row.querySelector('.num');
+  grip.classList.add('grip');
+  let spot = null;
+  const end = drop => {
+    if (dragKey !== n.key) return;
+    const s = spot;
+    dragKey = null; spot = null; clearMarks(); row.classList.remove('moving');
+    if (drop && s) reorder(s.moved, s.target, s.after); else render();
+  };
+  grip.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return;
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    dragKey = n.key; spot = null; row.classList.add('moving');
+  });
+  grip.addEventListener('pointermove', e => {
+    if (dragKey !== n.key) return;
+    if (e.clientY < 70) scrollBy(0, -12); else if (e.clientY > innerHeight - 70) scrollBy(0, 12);
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('.line[data-key]');
+    spot = over ? dropSpot({ currentTarget: over, clientY: e.clientY }, over.dataset.key) : null;
+    clearMarks();
+    if (spot) [...document.querySelectorAll('.line[data-key]')].find(r => r.dataset.key === spot.target.key)?.classList.add(spot.after ? 'after' : 'before');
+  });
+  grip.addEventListener('pointerup', () => end(true));
+  grip.addEventListener('pointercancel', () => end(false));
 }
 
 /* ---------- Ebenen (Zurück-Taste schließt) ---------- */
@@ -490,7 +520,7 @@ function listView() {
 
 function detailView(n) {
   const parent = S.nodes.get(n.parent), comments = S.comments.get(n.key);
-  const note = el('textarea', { placeholder: 'Neue Notiz', 'aria-label': 'Neue Notiz', value: store.get('draft.' + n.key, '') });
+  const note = el('textarea', { id: 'note', placeholder: 'Neue Notiz', 'aria-label': 'Neue Notiz', value: store.get('draft.' + n.key, '') });
   note.style.minHeight = '70px';
   note.addEventListener('input', () => store.set('draft.' + n.key, note.value));
   const send = el('button', { class: 'primary', onclick: async () => {
@@ -661,13 +691,17 @@ function resume() { // dort weitermachen, wo zuletzt aufgehört wurde
 
 function render() {
   if (dragKey) return; // während des Ziehens nichts neu zeichnen
-  const side = $('.main')?.scrollTop, y = scrollY, focused = document.activeElement?.id === 'q';
+  const side = $('.main')?.scrollTop, y = scrollY, focused = document.activeElement?.id, caret = focused && document.activeElement.selectionStart; // Tippen nicht unterbrechen
   const det = $('.detail')?.scrollTop;
   $('#app').replaceChildren(S.token && S.me ? mainView() : loginView());
   if (side !== undefined && $('.main')) $('.main').scrollTop = side;
   if (det !== undefined && $('.detail')) $('.detail').scrollTop = det;
   scrollTo(0, y);
-  if (focused) $('#q')?.focus();
+  if (focused === 'q' || focused === 'note') {
+    const box = document.getElementById(focused);
+    box?.focus();
+    if (box && focused === 'note' && typeof caret === 'number') box.setSelectionRange(caret, caret);
+  }
   if (S.token && S.me) remember();
 }
 
