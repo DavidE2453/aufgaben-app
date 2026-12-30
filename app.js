@@ -12,7 +12,7 @@ const DONE = 6, GROUP = 'gruppe', AI = 'für KI', DUE = 'fällig:', POS = 'pos:'
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('aufgaben.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('aufgaben.' + k, JSON.stringify(v)); } catch { /* voll oder gesperrt */ } },
+  set(k, v) { try { localStorage.setItem('aufgaben.' + k, JSON.stringify(v)); return true; } catch { return false; /* voll oder gesperrt */ } },
   clear() { try { Object.keys(localStorage).filter(k => k.startsWith('aufgaben.')).forEach(k => localStorage.removeItem(k)); } catch { /* egal */ } },
 };
 
@@ -103,10 +103,16 @@ const hasParent = n => S.nodes.get(n.parent)?.state === 'open';
 const isBig = n => children(n.key).length > 0 || isGroup(n);
 const siblings = n => hasParent(n) ? children(n.parent)
   : [...S.nodes.values()].filter(x => x.repo === n.repo && x.state === 'open' && !hasParent(x) && isBig(x) === isBig(n)).sort(byPos);
+// Baum der Ansicht „Alle“: Erledigte hängen unter ihrer Hauptaufgabe, hinter den offenen.
+// Offenes unter einer erledigten Hauptaufgabe bleibt auf der obersten Ebene sichtbar.
+const treeParent = n => { const p = S.nodes.get(n.parent); return p && (n.state === 'closed' || p.state === 'open') ? p : null; };
+const doneChildren = key => [...S.nodes.values()].filter(n => n.parent === key && n.state === 'closed').sort(byOrder);
+const treeChildren = n => [...(n.state === 'open' ? children(n.key) : []), ...doneChildren(n.key)];
 const below = (n, seen = new Set()) => children(n.key).flatMap(c => seen.has(c.key) ? [] : (seen.add(c.key), [c, ...below(c, seen)]));
 
 function persist() {
-  store.set('cache', Object.fromEntries(S.nodes));
+  if (!store.set('cache', Object.fromEntries(S.nodes))) // zu groß: wenigstens die offenen behalten
+    store.set('cache', Object.fromEntries([...S.nodes].filter(([, n]) => n.state === 'open')));
   store.set('stamp', S.stamp);
 }
 
@@ -116,9 +122,9 @@ async function refresh() {
   const gen = S.gen;
   try {
     const lists = await Promise.all(S.repos.map(async r =>
-      (await pages(`/repos/${r}/issues?state=open`)).filter(i => !i.pull_request).map(i => toNode(i, r))));
+      (await pages(`/repos/${r}/issues?state=all`)).filter(i => !i.pull_request).map(i => toNode(i, r))));
     const found = new Map(lists.flat().map(n => [n.key, n]));
-    const parents = [...new Set(lists.flat().map(n => n.parent))].filter(k => found.has(k));
+    const parents = [...new Set(lists.flat().map(n => n.parent))].filter(k => found.get(k)?.state === 'open');
     await Promise.all(parents.map(async k => { // nur diese Liste kennt die Reihenfolge
       try {
         (await pages(k + '/sub_issues')).forEach((c, i) => { const n = found.get(c.url); if (n) n.order = i; });
@@ -131,16 +137,6 @@ async function refresh() {
   } catch (e) { S.error = e.message; }
   S.loading = false; render();
   if (gen !== S.gen && !S.writes) refresh();
-}
-
-async function loadDone() {
-  try {
-    for (const r of S.repos) {
-      const list = await api(`/repos/${r}/issues?state=closed&sort=updated&per_page=30`);
-      list.filter(i => !i.pull_request).forEach(i => S.nodes.set(i.url, toNode(i, r)));
-    }
-    render();
-  } catch (e) { toast(e.message); }
 }
 
 async function write(fn) { // alle Änderungen laufen hier durch
@@ -455,14 +451,14 @@ function tagLine(n) {
   return parts.length ? el('span', { class: 'tags' }, parts.flatMap((p, i) => i ? [' · ', p] : [p])) : null;
 }
 
-function line(n, depth, kids, expanded, extra) {
-  const row = el('div', { class: 'line' + (kids || isGroup(n) ? ' parent' : '') + ((S.selected || S.last) === n.key ? ' sel' : '') },
+function line(n, depth, kids, expanded, extra, count = kids) {
+  const row = el('div', { class: 'line' + (kids || isGroup(n) ? ' parent' : '') + (n.state === 'closed' && S.filter !== '6' ? ' done' : '') + ((S.selected || S.last) === n.key ? ' sel' : '') },
     kids ? el('button', { class: 'twisty', 'aria-expanded': String(expanded), 'aria-label': (expanded ? 'Zuklappen' : 'Aufklappen') + ` #${n.number}`, onclick: () => toggle(n.key) }, expanded ? '▾' : '▸')
       : el('span', { class: 'twisty' }),
     el('span', { class: 'num' }, '#' + n.number),
     el('div', { class: 'title', role: 'button', tabindex: 0, onclick: () => openDetail(n.key),
       onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(n.key); } } }, n.title, extra && el('span', { class: 'tags' }, extra), tagLine(n)),
-    kids && !expanded ? el('span', { class: 'muted' }, String(kids)) : null,
+    count && !expanded ? el('span', { class: 'muted' }, String(count)) : null,
     statusButton(n));
   row.style.paddingLeft = 6 + depth * 18 + 'px';
   if (sortable() && n.state === 'open' && !extra && S.nodes.has(n.key)) dragging(row, n);
@@ -490,7 +486,7 @@ function matches(n) {
 }
 
 function listView() {
-  const pool = [...S.nodes.values()].filter(n => (!S.repo || n.repo === S.repo) && n.state === (S.filter === '6' ? 'closed' : 'open'));
+  const pool = [...S.nodes.values()].filter(n => (!S.repo || n.repo === S.repo) && (S.filter === 'alle' || n.state === (S.filter === '6' ? 'closed' : 'open')));
   if (['neu', 'fällig', '6'].includes(S.filter)) { // flache Listen
     const list = pool.filter(matches).sort((a, b) => S.filter === 'fällig' ? dueOf(a).localeCompare(dueOf(b)) : b.updated.localeCompare(a.updated)).slice(0, 60);
     return list.length ? el('div', { class: 'card' }, list.map(n => line(n, 0, 0, false, shortRepo(n.repo)))) : el('div', { class: 'empty' }, 'Nichts gefunden.');
@@ -498,28 +494,30 @@ function listView() {
   const narrowed = S.filter !== 'alle' || S.q.trim();
   const show = new Set();
   if (narrowed) pool.filter(matches).forEach(n => {
-    for (let x = n; x && !show.has(x.key); x = S.nodes.get(x.parent)) show.add(x.key);
+    for (let x = n; x && !show.has(x.key); x = treeParent(x)) show.add(x.key);
   });
   const visible = n => !narrowed || show.has(n.key);
+  const kidsOf = n => S.filter === 'alle' ? treeChildren(n) : children(n.key);
   const rows = (n, depth, seen) => {
     if (seen.has(n.key)) return [];
     seen.add(n.key);
-    const kids = children(n.key).filter(visible);
+    const kids = kidsOf(n).filter(visible);
     const expanded = kids.length > 0 && S.open.has(n.key);
-    return [line(n, depth, kids.length, expanded), ...(expanded ? kids.flatMap(k => rows(k, depth + 1, seen)) : [])];
+    return [line(n, depth, kids.length, expanded, null, kids.filter(k => k.state === 'open').length), ...(expanded ? kids.flatMap(k => rows(k, depth + 1, seen)) : [])];
   };
   const out = [];
   for (const repo of S.repos.filter(r => !S.repo || r === S.repo)) {
-    const roots = pool.filter(n => n.repo === repo && visible(n) && S.nodes.get(n.parent)?.state !== 'open')
-      .sort((a, b) => isBig(b) - isBig(a) || byPos(a, b));
+    const roots = pool.filter(n => n.repo === repo && visible(n) && !treeParent(n))
+      .sort((a, b) => (a.state === 'closed') - (b.state === 'closed') || isBig(b) - isBig(a) || byPos(a, b));
     if (!roots.length) continue;
     out.push(el('div', { class: 'repo muted' }, shortRepo(repo)));
-    const loose = [];
+    const loose = [], doneCards = []; // erledigte Gruppen ganz unten
     for (const n of roots) {
-      if (children(n.key).length || isGroup(n)) out.push(el('div', { class: 'card', 'data-group': n.key }, rows(n, 0, new Set())));
-      else loose.push(line(n, 0, 0, false));
+      if (isBig(n) || (n.state === 'closed' && kidsOf(n).length)) (n.state === 'open' ? out : doneCards).push(el('div', { class: 'card', 'data-group': n.key }, rows(n, 0, new Set())));
+      else loose.push(...rows(n, 0, new Set()));
     }
     if (loose.length) out.push(el('div', { class: 'card' }, loose));
+    out.push(...doneCards);
   }
   return out.length ? out : el('div', { class: 'empty' }, S.loading ? 'Lädt …' : 'Nichts gefunden.');
 }
@@ -565,8 +563,8 @@ function detailView(n) {
     el('a', { href: n.html, target: '_blank', rel: 'noopener noreferrer' }, 'In GitHub öffnen')));
 }
 
-const expandAll = () => S.nodes.forEach(x => children(x.key).length && S.open.add(x.key));
-function setFilter(f) { S.filter = f; S.open.clear(); render(); if (f === '6') loadDone(); }
+const expandAll = () => S.nodes.forEach(x => treeChildren(x).length && S.open.add(x.key));
+function setFilter(f) { S.filter = f; S.open.clear(); render(); if (f === '6') refresh(); }
 
 function mainView() {
   const open = [...S.nodes.values()].filter(n => n.state === 'open' && !isGroup(n)).length;
@@ -585,7 +583,7 @@ function mainView() {
     search,
     S.error && el('p', { class: 'box' }, S.error + (S.nodes.size ? ' Angezeigt wird der letzte Stand.' : '')),
     el('div', { class: 'row' },
-      el('button', { class: 'plain muted', onclick: () => { S.nodes.forEach(x => children(x.key).length && S.open.add(x.key)); render(); } }, 'Alle aufklappen'),
+      el('button', { class: 'plain muted', onclick: () => { expandAll(); render(); } }, 'Alle aufklappen'),
       el('button', { class: 'plain muted', onclick: () => { S.open.clear(); render(); } }, 'Alle zuklappen')),
     el('div', { id: 'list' }, listView()));
   const pane = n ? (wide() ? el('div', { class: 'pane' }, detailView(n)) : detailView(n))
@@ -692,7 +690,6 @@ function resume() { // dort weitermachen, wo zuletzt aufgehört wurde
   }
   render();
   if (wide()) { if ($('.main')) $('.main').scrollTop = y; } else scrollTo(0, y);
-  if (S.filter === '6') loadDone();
 }
 
 function render() {
